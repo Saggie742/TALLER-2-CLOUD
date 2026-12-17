@@ -1,0 +1,80 @@
+# Servicios que forman parte de la aplicación.
+services:
+
+  # Base de datos: usuarios, carpetas, permisos y metadatos.
+  postgres:
+
+    # Imagen oficial de PostgreSQL 16 basada en Alpine Linux.
+    image: postgres:16-alpine
+
+    # Variables que recibe el contenedor.
+    # Compose obtiene los valores del entorno o del archivo .env.
+    # PostgreSQL las utiliza al inicializar una base de datos vacía.
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}             # Nombre de la base.
+      POSTGRES_USER: ${POSTGRES_USER}         # Usuario administrador inicial.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # Contraseña de ese usuario.
+
+    # Formato: dirección del PC : puerto del PC : puerto del contenedor.
+    # Permite conectarse desde este PC mediante localhost:5434.
+    ports:
+      - "127.0.0.1:5434:5432"
+
+    # Monta un volumen persistente en la carpeta de datos de PostgreSQL.
+    # Los datos sobreviven a la recreación del contenedor
+    # mientras se conserve el volumen.
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    # Comprueba periódicamente si PostgreSQL acepta conexiones.
+    healthcheck:
+
+      # CMD-SHELL ejecuta el comando dentro del contenedor.
+      # -U indica el usuario y -d indica la base de datos.
+      # $$ deja que el shell del contenedor resuelva estas variables.
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+
+      # Intervalo habitual entre comprobaciones.
+      interval: 5s
+
+      # Tiempo máximo permitido para cada comprobación.
+      timeout: 5s
+
+      # Diez fallos consecutivos contabilizados marcan el servicio unhealthy.
+      retries: 10
+
+      # Durante estos primeros segundos, los fallos no se contabilizan.
+      start_period: 10s
+    # Emula los servicios AWS utilizados por la aplicación.
+  localstack:
+    image: localstack/localstack:3.8.1
+
+    environment:
+      # Servicios habilitados: almacenamiento y cola de mensajes.
+      SERVICES: s3,sqs
+
+      # Región y credenciales para el entorno local.
+      AWS_DEFAULT_REGION: ${AWS_REGION}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+
+      # Adapta las URL de las colas al host que hace la petición.
+      SQS_ENDPOINT_STRATEGY: dynamic
+
+    # Windows accede por localhost:4567.
+    # Dentro del contenedor, LocalStack escucha en 4566.
+    ports:
+      - "127.0.0.1:4567:4566"
+
+    # Comprueba que ambos servicios responden.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - awslocal s3api list-buckets >/dev/null && awslocal sqs list-queues >/dev/null
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+# Declaración de los volúmenes administrados por Docker.
+volumes:
+  postgres_data:
