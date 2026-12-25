@@ -1,11 +1,31 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { UsersService } from '../users/users.service';
 import type { PublicUser } from '../users/users.service';
 
+// Resultado interno: el controller usa el token para crear la cookie.
+export type LoginResult = {
+  user: PublicUser;
+  token: string;
+};
+
 @Injectable()
 export class AuthService {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly jwtService: JwtService,
+  ) {}
+
+  /** Verifica las credenciales y emite el token de la sesión. */
+  async login(username: string, password: string): Promise<LoginResult> {
+    const user = await this.authenticate(username, password);
+
+    // sub identifica la cuenta. La firma y el vencimiento vienen de auth.config.
+    const token = await this.jwtService.signAsync({ sub: user.id });
+
+    return { user, token };
+  }
 
   // Calcula el hash y delega la creación de la cuenta al servicio de usuarios.
   async register(username: string, password: string): Promise<PublicUser> {

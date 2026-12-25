@@ -15,6 +15,21 @@ export class UsersService {
     private readonly usersRepository: Repository<User>,
   ) {}
 
+  /** Recupera los datos públicos de una cuenta por su identificador. */
+  async findPublicById(id: string): Promise<PublicUser | null> {
+    const user = await this.usersRepository.findOneBy({ id });
+
+    if (!user) {
+      return null;
+    }
+
+    return {
+      id: user.id,
+      username: user.username,
+      createdAt: user.createdAt,
+    };
+  }
+
   /** Busca una cuenta incluyendo su hash, exclusivamente para autenticación. */
   findForAuthentication(username: string): Promise<User | null> {
     // Recupera explícitamente el campo marcado con select: false en la entidad.
@@ -27,7 +42,7 @@ export class UsersService {
       .getOne();
   }
 
-  /** Guarda la cuenta con un hash ya calculado y devuelve sus datos públicos. */
+  // Guarda la cuenta con un hash ya calculado y devuelve sus datos públicos.
   async create(username: string, passwordHash: string): Promise<PublicUser> {
     const user = this.usersRepository.create({
       username: username.trim().toLowerCase(),
