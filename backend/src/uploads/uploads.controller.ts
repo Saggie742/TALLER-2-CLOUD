@@ -65,6 +65,21 @@ export class UploadsController {
     return this.uploadContentService.receive(request.user.id, id, request);
   }
 
+  /** POST /api/uploads/:id/cancel: cancela una carga propia que sigue activa. */
+  @Post(':id/cancel')
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  cancel(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<UploadResponse> {
+    if (!request.user) {
+      throw new UnauthorizedException('Debes iniciar sesión');
+    }
+
+    return this.uploadsService.cancel(request.user.id, id);
+  }
+
   /** GET /api/uploads/:id: consulta el estado de una carga propia. */
   @Get(':id')
   @Header('Cache-Control', 'no-store')

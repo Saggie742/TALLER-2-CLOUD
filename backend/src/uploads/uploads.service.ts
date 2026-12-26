@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, IsNull } from 'typeorm';
 import type { Repository } from 'typeorm';
@@ -96,6 +100,63 @@ export class UploadsService {
     }
 
     return this.toResponse(upload, upload.resource);
+  }
+
+  /** Cancela una carga propia activa y deja su limpieza física al worker. */
+  async cancel(ownerId: string, uploadId: string): Promise<UploadResponse> {
+    const existing = await this.uploadsRepository.findOne({
+      select: { id: true, resourceId: true },
+      where: { id: uploadId, resource: { ownerId } },
+    });
+    if (!existing) throw new NotFoundException('La carga no existe');
+
+    return this.dataSource.transaction(async (manager) => {
+      // Conserva el mismo orden de coordinación que el borrado de carpetas.
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [ownerId],
+      );
+      const resources = manager.getRepository(Resource);
+      const uploads = manager.getRepository(Upload);
+      const resource = await resources.findOne({
+        where: {
+          id: existing.resourceId,
+          ownerId,
+          type: ResourceType.FILE,
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!resource) throw new NotFoundException('La carga no existe');
+
+      const upload = await uploads.findOne({
+        where: { id: uploadId, resourceId: resource.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!upload) throw new NotFoundException('La carga no existe');
+      if (
+        upload.status === UploadStatus.COMPLETED ||
+        upload.status === UploadStatus.FAILED
+      ) {
+        throw new ConflictException('Esta carga ya terminó');
+      }
+
+      if (upload.status !== UploadStatus.CANCELLED) {
+        await uploads.update(upload.id, {
+          status: UploadStatus.CANCELLED,
+          finishedAt: () => 'CURRENT_TIMESTAMP',
+          errorMessage: null,
+        });
+        // La reserva se libera cuando la transferencia se detiene, o al vencer.
+      }
+      if (resource.deletionRequestedAt === null) {
+        await resources.update(resource.id, {
+          deletionRequestedAt: () => 'CURRENT_TIMESTAMP',
+        });
+      }
+
+      const cancelled = await uploads.findOneByOrFail({ id: upload.id });
+      return this.toResponse(cancelled, resource);
+    });
   }
 
   /** Selecciona los datos públicos del progreso y del archivo vinculado. */
