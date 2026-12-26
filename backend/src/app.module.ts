@@ -11,6 +11,7 @@ import { ResourcesModule } from './resources/resources.module';
 import { StorageModule } from './storage/storage.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { QueueModule } from './queue/queue.module';
+import { PermissionsModule } from './permissions/permissions.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { QueueModule } from './queue/queue.module';
     StorageModule,
     UploadsModule,
     QueueModule,
+    PermissionsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

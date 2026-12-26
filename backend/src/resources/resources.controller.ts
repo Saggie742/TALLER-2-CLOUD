@@ -63,7 +63,7 @@ export class ResourcesController {
     return this.resourcesService.createFolder(request.user.id, dto);
   }
 
-  /** PATCH /api/resources/:id: cambia únicamente el nombre de un recurso propio. */
+  /** PATCH /api/resources/:id: cambia el nombre cuando existe permiso de edición. */
   @Patch(':id')
   @Header('Cache-Control', 'no-store')
   rename(

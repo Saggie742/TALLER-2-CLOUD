@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
+import { PermissionsModule } from '../permissions/permissions.module';
 import { StorageModule } from '../storage/storage.module';
 import { Upload } from '../uploads/upload.entity';
 import { Resource } from './resource.entity';
@@ -13,6 +14,7 @@ import { ResourcesService } from './resources.service';
     TypeOrmModule.forFeature([Resource, Upload]),
     AuthModule,
     StorageModule,
+    PermissionsModule,
   ],
   controllers: [ResourcesController],
   providers: [ResourcesService],

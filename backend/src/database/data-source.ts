@@ -5,6 +5,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { createDatabaseOptions } from '../config/database.config';
 import { environmentConfig } from '../config/environment.config';
+import { Permission } from '../permissions/permission.entity';
 import { Resource } from '../resources/resource.entity';
 import { Upload } from '../uploads/upload.entity';
 import { User } from '../users/user.entity';
@@ -20,7 +21,7 @@ async function createDataSource(): Promise<DataSource> {
     ...createDatabaseOptions(new ConfigService()),
 
     // Entidades que describen las tablas de nuestra aplicación.
-    entities: [User, Resource, Upload],
+    entities: [User, Resource, Upload, Permission],
 
     // Ubicación de las migraciones compiladas a JavaScript.
     migrations: ['dist/database/migrations/*.js'],

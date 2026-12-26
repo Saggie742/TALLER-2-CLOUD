@@ -7,6 +7,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull } from 'typeorm';
 import type { Repository } from 'typeorm';
 import type { Readable } from 'node:stream';
+import { PermissionRole } from '../permissions/permission.entity';
+import { PermissionsService } from '../permissions/permissions.service';
+import type { ResourceAccess } from '../permissions/permissions.service';
 import { StorageService } from '../storage/storage.service';
 import { Upload, UploadStatus } from '../uploads/upload.entity';
 import { CreateFolderDto } from './dto/create-folder.dto';
@@ -18,7 +21,7 @@ import { Resource, ResourceType } from './resource.entity';
 export type ResourceResponse = Pick<
   Resource,
   'id' | 'name' | 'type' | 'ownerId' | 'parentId' | 'createdAt' | 'updatedAt'
->;
+> & { access: ResourceAccess };
 
 // Datos necesarios para construir una respuesta de descarga mediante streaming.
 export interface ResourceDownload {
@@ -36,30 +39,49 @@ export class ResourcesService {
     @InjectRepository(Upload)
     private readonly uploadsRepository: Repository<Upload>,
     private readonly storageService: StorageService,
+    private readonly permissionsService: PermissionsService,
   ) {}
 
-  /** Lista únicamente los recursos ubicados directamente en la raíz o carpeta. */
+  /** Lista la raíz propia o los elementos de una carpeta accesible. */
   async listChildren(
-    ownerId: string,
+    userId: string,
     dto: ListResourcesDto,
   ): Promise<ResourceResponse[]> {
     const parentId = dto.parentId ?? null;
 
     if (parentId !== null) {
-      await this.ensureOwnedFolder(ownerId, parentId);
+      const { resource } = await this.permissionsService.requireAccess(
+        userId,
+        parentId,
+      );
+
+      if (resource.type !== ResourceType.FOLDER) {
+        throw new NotFoundException('La carpeta de destino no existe');
+      }
     }
 
     const resources = await this.resourcesRepository.find({
-      where: {
-        ownerId,
-        // IsNull genera IS NULL: la raíz no incluye recursos de subcarpetas.
-        parentId: parentId === null ? IsNull() : parentId,
-      },
+      // IsNull genera IS NULL: la raíz no incluye recursos de subcarpetas.
+      // La raíz contiene recursos propios; una carpeta compartida conserva su dueño.
+      where:
+        parentId === null
+          ? { ownerId: userId, parentId: IsNull() }
+          : { parentId },
+
       // Carpetas primero; dentro de cada tipo ordena por nombre e identificador.
       order: { type: 'DESC', name: 'ASC', id: 'ASC' },
     });
 
-    return resources.map((resource) => this.toResponse(resource));
+    return Promise.all(
+      resources.map(async (resource) => {
+        const { access } = await this.permissionsService.requireAccess(
+          userId,
+          resource.id,
+        );
+
+        return this.toResponse(resource, access);
+      }),
+    );
   }
 
   /** Crea una carpeta en la raíz del propietario o dentro de otra carpeta suya. */
@@ -85,14 +107,21 @@ export class ResourcesService {
     return this.toResponse(savedFolder);
   }
 
-  /** Cambia el nombre de un archivo o carpeta que pertenece al solicitante. */
+  /** Cambia el nombre si la cuenta es propietaria o tiene edición. */
   async rename(
-    ownerId: string,
+    userId: string,
     resourceId: string,
     dto: RenameResourceDto,
   ): Promise<ResourceResponse> {
+    const { resource: authorized, access } =
+      await this.permissionsService.requireAccess(
+        userId,
+        resourceId,
+        PermissionRole.EDIT,
+      );
+
     const result = await this.resourcesRepository.update(
-      { id: resourceId, ownerId },
+      { id: resourceId, ownerId: authorized.ownerId },
       { name: dto.name },
     );
 
@@ -102,28 +131,27 @@ export class ResourcesService {
 
     const resource = await this.resourcesRepository.findOneBy({
       id: resourceId,
-      ownerId,
+      ownerId: authorized.ownerId,
     });
 
     if (!resource) {
       throw new NotFoundException('El recurso no existe');
     }
 
-    return this.toResponse(resource);
+    return this.toResponse(resource, access);
   }
 
-  /** Obtiene el contenido únicamente de un archivo propio cuya carga terminó. */
+  /** Descarga un archivo completado con acceso propio o compartido. */
   async getDownload(
-    ownerId: string,
+    userId: string,
     resourceId: string,
   ): Promise<ResourceDownload> {
-    const resource = await this.resourcesRepository.findOneBy({
-      id: resourceId,
-      ownerId,
-      type: ResourceType.FILE,
-    });
+    const { resource } = await this.permissionsService.requireAccess(
+      userId,
+      resourceId,
+    );
 
-    if (!resource) {
+    if (resource.type !== ResourceType.FILE) {
       throw new NotFoundException('El archivo no existe');
     }
 
@@ -151,7 +179,7 @@ export class ResourcesService {
     };
   }
 
-  /** Reutiliza la comprobación de propietario y tipo al listar o crear. */
+  /** Comprueba que la carpeta de destino para crear pertenezca al propietario. */
   private async ensureOwnedFolder(
     ownerId: string,
     folderId: string,
@@ -169,7 +197,10 @@ export class ResourcesService {
   }
 
   /** Define explícitamente los campos que recibe el cliente. */
-  private toResponse(resource: Resource): ResourceResponse {
+  private toResponse(
+    resource: Resource,
+    access: ResourceAccess = 'owner',
+  ): ResourceResponse {
     return {
       id: resource.id,
       name: resource.name,
@@ -178,6 +209,7 @@ export class ResourcesService {
       parentId: resource.parentId,
       createdAt: resource.createdAt,
       updatedAt: resource.updatedAt,
+      access,
     };
   }
 }
