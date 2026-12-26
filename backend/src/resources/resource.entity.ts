@@ -20,6 +20,9 @@ export enum ResourceType {
 
 @Entity('resources')
 @Index('IDX_resources_owner_parent', ['ownerId', 'parentId'])
+@Index('IDX_resources_deletion_requested', ['deletionRequestedAt'], {
+  where: '"deletion_requested_at" IS NOT NULL',
+})
 @Check('CHK_resources_name_not_empty', 'char_length(btrim("name")) > 0')
 @Check(
   'CHK_resources_not_own_parent',
@@ -57,4 +60,12 @@ export class Resource {
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt!: Date;
+
+  // Conserva el trabajo pendiente hasta completar la limpieza física.
+  @Column({
+    name: 'deletion_requested_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  deletionRequestedAt!: Date | null;
 }

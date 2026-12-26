@@ -7,6 +7,7 @@ import {
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   NoSuchKey,
   PutObjectCommand,
@@ -15,7 +16,7 @@ import {
 import { isUUID } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, open, rename, rm } from 'node:fs/promises';
+import { copyFile, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 
@@ -60,6 +61,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     const temporaryPath = `${location.backupPath}.${randomUUID()}.tmp`;
     try {
       await copyFile(sourcePath, temporaryPath, constants.COPYFILE_EXCL);
+      signal?.throwIfAborted();
       await rename(temporaryPath, location.backupPath);
     } finally {
       await rm(temporaryPath, { force: true });
@@ -112,6 +114,42 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     }
 
     return response.Body;
+  }
+
+  /** Elimina el objeto y sus copias locales; repetir la operación es seguro. */
+  async deleteFile(
+    ownerId: string,
+    resourceId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const location = this.getObjectLocation(ownerId, resourceId);
+    await this.s3.send(
+      new DeleteObjectCommand({ Bucket: this.bucket, Key: location.key }),
+      { abortSignal: signal },
+    );
+    await rm(location.backupPath, { force: true });
+
+    const directory = dirname(location.backupPath);
+    let entries: string[];
+    try {
+      entries = await readdir(directory);
+    } catch (error: unknown) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      )
+        return;
+      throw error;
+    }
+
+    const prefix = `${resourceId.toLowerCase()}.`;
+    for (const entry of entries) {
+      if (entry.startsWith(prefix) && entry.endsWith('.tmp')) {
+        await rm(join(directory, entry), { force: true });
+      }
+    }
   }
 
   /** Construye rutas internas con UUID; nunca utiliza nombres enviados por el usuario. */

@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull } from 'typeorm';
+import { DataSource, IsNull } from 'typeorm';
 import type { Repository } from 'typeorm';
 import type { Readable } from 'node:stream';
 import { PermissionRole } from '../permissions/permission.entity';
@@ -31,18 +31,22 @@ export interface ResourceDownload {
   sizeBytes: number;
 }
 
+export interface ResourceDeletionResponse {
+  resourceId: string;
+  status: 'deleting';
+}
+
 @Injectable()
 export class ResourcesService {
   constructor(
+    private readonly dataSource: DataSource,
     @InjectRepository(Resource)
     private readonly resourcesRepository: Repository<Resource>,
-    @InjectRepository(Upload)
-    private readonly uploadsRepository: Repository<Upload>,
     private readonly storageService: StorageService,
     private readonly permissionsService: PermissionsService,
   ) {}
 
-  /** Lista la raíz propia o los elementos de una carpeta accesible. */
+  /** Lista la raíz propia o los elementos de una carpeta a la que existe acceso. */
   async listChildren(
     userId: string,
     dto: ListResourcesDto,
@@ -54,7 +58,6 @@ export class ResourcesService {
         userId,
         parentId,
       );
-
       if (resource.type !== ResourceType.FOLDER) {
         throw new NotFoundException('La carpeta de destino no existe');
       }
@@ -65,9 +68,12 @@ export class ResourcesService {
       // La raíz contiene recursos propios; una carpeta compartida conserva su dueño.
       where:
         parentId === null
-          ? { ownerId: userId, parentId: IsNull() }
-          : { parentId },
-
+          ? {
+              ownerId: userId,
+              parentId: IsNull(),
+              deletionRequestedAt: IsNull(),
+            }
+          : { parentId, deletionRequestedAt: IsNull() },
       // Carpetas primero; dentro de cada tipo ordena por nombre e identificador.
       order: { type: 'DESC', name: 'ASC', id: 'ASC' },
     });
@@ -78,7 +84,6 @@ export class ResourcesService {
           userId,
           resource.id,
         );
-
         return this.toResponse(resource, access);
       }),
     );
@@ -89,25 +94,40 @@ export class ResourcesService {
     ownerId: string,
     dto: CreateFolderDto,
   ): Promise<ResourceResponse> {
-    const parentId = dto.parentId ?? null;
+    return this.dataSource.transaction(async (manager) => {
+      // Coordina las creaciones con el borrado de ramas del mismo propietario.
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [ownerId],
+      );
+      const resources = manager.getRepository(Resource);
+      const parentId = dto.parentId ?? null;
 
-    if (parentId !== null) {
-      await this.ensureOwnedFolder(ownerId, parentId);
-    }
+      if (parentId !== null) {
+        const parent = await resources.findOneBy({
+          id: parentId,
+          ownerId,
+          type: ResourceType.FOLDER,
+          deletionRequestedAt: IsNull(),
+        });
+        // Una carpeta ajena recibe la misma respuesta que una inexistente.
+        if (!parent) {
+          throw new NotFoundException('La carpeta de destino no existe');
+        }
+      }
 
-    // El propietario viene de la sesión y el tipo lo decide el backend.
-    const folder = this.resourcesRepository.create({
-      name: dto.name,
-      type: ResourceType.FOLDER,
-      ownerId,
-      parentId,
+      // El propietario viene de la sesión y el tipo lo decide el backend.
+      const folder = resources.create({
+        name: dto.name,
+        type: ResourceType.FOLDER,
+        ownerId,
+        parentId,
+      });
+      return this.toResponse(await resources.save(folder));
     });
-
-    const savedFolder = await this.resourcesRepository.save(folder);
-    return this.toResponse(savedFolder);
   }
 
-  /** Cambia el nombre si la cuenta es propietaria o tiene edición. */
+  /** Cambia el nombre cuando la cuenta es propietaria o tiene permiso de edición. */
   async rename(
     userId: string,
     resourceId: string,
@@ -119,9 +139,12 @@ export class ResourcesService {
         resourceId,
         PermissionRole.EDIT,
       );
-
     const result = await this.resourcesRepository.update(
-      { id: resourceId, ownerId: authorized.ownerId },
+      {
+        id: resourceId,
+        ownerId: authorized.ownerId,
+        deletionRequestedAt: IsNull(),
+      },
       { name: dto.name },
     );
 
@@ -132,6 +155,7 @@ export class ResourcesService {
     const resource = await this.resourcesRepository.findOneBy({
       id: resourceId,
       ownerId: authorized.ownerId,
+      deletionRequestedAt: IsNull(),
     });
 
     if (!resource) {
@@ -141,59 +165,112 @@ export class ResourcesService {
     return this.toResponse(resource, access);
   }
 
-  /** Descarga un archivo completado con acceso propio o compartido. */
+  /** Descarga un archivo completado cuando existe acceso propio o compartido. */
   async getDownload(
     userId: string,
     resourceId: string,
   ): Promise<ResourceDownload> {
-    const { resource } = await this.permissionsService.requireAccess(
-      userId,
-      resourceId,
-    );
-
-    if (resource.type !== ResourceType.FILE) {
+    const { resource: authorized } =
+      await this.permissionsService.requireAccess(userId, resourceId);
+    if (authorized.type !== ResourceType.FILE) {
       throw new NotFoundException('El archivo no existe');
     }
 
-    const upload = await this.uploadsRepository.findOneBy({
-      resourceId: resource.id,
-    });
+    let stream: Readable | undefined;
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        // La limpieza espera si una descarga está reponiendo el objeto en S3.
+        const resource = await manager.getRepository(Resource).findOne({
+          where: {
+            id: resourceId,
+            ownerId: authorized.ownerId,
+            deletionRequestedAt: IsNull(),
+          },
+          lock: { mode: 'pessimistic_read' },
+        });
+        if (!resource) throw new NotFoundException('El recurso no existe');
 
-    if (!upload || upload.status !== UploadStatus.COMPLETED) {
-      throw new ConflictException(
-        'El archivo aún no está disponible para descargar',
-      );
+        const upload = await manager.getRepository(Upload).findOneBy({
+          resourceId: resource.id,
+        });
+        if (!upload || upload.status !== UploadStatus.COMPLETED) {
+          throw new ConflictException(
+            'El archivo aún no está disponible para descargar',
+          );
+        }
+
+        stream = await this.storageService.getFile(
+          resource.ownerId,
+          resource.id,
+          upload.contentType,
+        );
+        return {
+          stream,
+          name: resource.name,
+          contentType: upload.contentType,
+          sizeBytes: upload.sizeBytes,
+        };
+      });
+    } catch (error: unknown) {
+      stream?.destroy();
+      throw error;
     }
-
-    const stream = await this.storageService.getFile(
-      resource.ownerId,
-      resource.id,
-      upload.contentType,
-    );
-
-    return {
-      stream,
-      name: resource.name,
-      contentType: upload.contentType,
-      sizeBytes: upload.sizeBytes,
-    };
   }
 
-  /** Comprueba que la carpeta de destino para crear pertenezca al propietario. */
-  private async ensureOwnedFolder(
-    ownerId: string,
-    folderId: string,
-  ): Promise<void> {
-    const folder = await this.resourcesRepository.findOneBy({
-      id: folderId,
-      ownerId,
-      type: ResourceType.FOLDER,
+  /** Marca toda la rama y cancela sus cargas; el worker termina la limpieza. */
+  async requestDeletion(
+    userId: string,
+    resourceId: string,
+  ): Promise<ResourceDeletionResponse> {
+    const { resource: authorized } =
+      await this.permissionsService.requireAccess(
+        userId,
+        resourceId,
+        PermissionRole.EDIT,
+      );
+
+    await this.dataSource.transaction(async (manager) => {
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [authorized.ownerId],
+      );
+      const resource = await manager.getRepository(Resource).findOne({
+        where: { id: resourceId, deletionRequestedAt: IsNull() },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!resource) throw new NotFoundException('El recurso no existe');
+
+      // Revalida el permiso después de esperar por otra operación de la rama.
+      await this.permissionsService.requireAccess(
+        userId,
+        resourceId,
+        PermissionRole.EDIT,
+      );
+      await manager.query(
+        `WITH RECURSIVE branch AS (
+          SELECT id FROM resources WHERE id = $1
+          UNION
+          SELECT child.id FROM resources child
+          JOIN branch parent ON child.parent_id = parent.id
+        ), marked AS (
+          UPDATE resources
+          SET deletion_requested_at = CURRENT_TIMESTAMP,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id IN (SELECT id FROM branch)
+            AND deletion_requested_at IS NULL
+          RETURNING id
+        )
+        UPDATE uploads
+        SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP,
+            error_message = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE resource_id IN (SELECT id FROM marked)
+          AND status IN ('receiving', 'pending', 'processing')`,
+        [resource.id],
+      );
+      // Las reservas activas se conservan hasta que su proceso se detenga.
     });
 
-    // Una carpeta ajena recibe la misma respuesta que una inexistente.
-    if (!folder) {
-      throw new NotFoundException('La carpeta de destino no existe');
-    }
+    return { resourceId, status: 'deleting' };
   }
 
   /** Define explícitamente los campos que recibe el cliente. */

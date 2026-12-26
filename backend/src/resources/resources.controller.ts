@@ -1,8 +1,11 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -21,7 +24,10 @@ import { CreateFolderDto } from './dto/create-folder.dto';
 import { ListResourcesDto } from './dto/list-resources.dto';
 import { RenameResourceDto } from './dto/rename-resource.dto';
 import { ResourcesService } from './resources.service';
-import type { ResourceResponse } from './resources.service';
+import type {
+  ResourceDeletionResponse,
+  ResourceResponse,
+} from './resources.service';
 
 @Controller('api/resources')
 @UseGuards(JwtAuthGuard)
@@ -78,6 +84,20 @@ export class ResourcesController {
     return this.resourcesService.rename(request.user.id, id, dto);
   }
 
+  /** DELETE /api/resources/:id: solicita el borrado del recurso y sus hijos. */
+  @Delete(':id')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  remove(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<ResourceDeletionResponse> {
+    if (!request.user) {
+      throw new UnauthorizedException('Debes iniciar sesión');
+    }
+    return this.resourcesService.requestDeletion(request.user.id, id);
+  }
+
   /** GET /api/resources/:id/download: descarga un archivo con su nombre original. */
   @Get(':id/download')
   @Header('Cache-Control', 'no-store')
@@ -90,24 +110,18 @@ export class ResourcesController {
       throw new UnauthorizedException('Debes iniciar sesión');
     }
 
-    const file = await this.resourcesService.getDownload(
-      request.user.id,
-      id,
-    );
+    const file = await this.resourcesService.getDownload(request.user.id, id);
 
     // Codifica el nombre para admitir Unicode sin introducir caracteres de cabecera.
     const encodedName = encodeURIComponent(file.name).replace(
       /['()*]/g,
-      (character) =>
-        `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+      (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
     );
 
     return new StreamableFile(file.stream, {
       type: file.contentType,
       length: file.sizeBytes,
-      disposition:
-        `attachment; filename="${encodedName}"; ` +
-        `filename*=UTF-8''${encodedName}`,
+      disposition: `attachment; filename="${encodedName}"; filename*=UTF-8''${encodedName}`,
     });
   }
 }

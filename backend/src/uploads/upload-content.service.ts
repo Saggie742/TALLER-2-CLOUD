@@ -63,7 +63,6 @@ export class UploadContentService implements OnModuleInit {
     if (upload.status !== UploadStatus.RECEIVING) {
       throw new ConflictException('Esta carga ya no admite contenido');
     }
-
     if (
       !request.is('application/octet-stream') ||
       ![undefined, 'identity'].includes(request.headers['content-encoding'])
@@ -72,9 +71,7 @@ export class UploadContentService implements OnModuleInit {
         'Envía el contenido como application/octet-stream, sin compresión',
       );
     }
-
     const contentLength = request.headers['content-length'];
-
     if (
       contentLength !== undefined &&
       Number(contentLength) !== upload.sizeBytes
@@ -84,7 +81,6 @@ export class UploadContentService implements OnModuleInit {
 
     const token = randomUUID();
     await this.claim(upload.id, token);
-
     const temporaryPath = join(
       this.incomingDirectory,
       `${upload.id}.${token}.part`,
@@ -94,7 +90,6 @@ export class UploadContentService implements OnModuleInit {
 
     try {
       await this.writeContent(request, upload, token, temporaryPath, progress);
-
       await this.finish(
         upload.id,
         token,
@@ -108,11 +103,9 @@ export class UploadContentService implements OnModuleInit {
           `No se pudo registrar el fallo de la carga ${upload.id}`,
         );
       });
-
       if (error instanceof HttpException) {
         throw error;
       }
-
       throw new InternalServerErrorException(
         'No fue posible recibir el archivo',
       );
@@ -125,7 +118,6 @@ export class UploadContentService implements OnModuleInit {
     }
 
     await this.publish(upload.id);
-
     return this.uploadsService.findOne(ownerId, upload.id);
   }
 
@@ -162,28 +154,21 @@ export class UploadContentService implements OnModuleInit {
     progress: { received: number },
   ): Promise<void> {
     const control = new AbortController();
-
     // Este intermediario permite devolver un error HTTP sin destruir la petición.
     const input = new PassThrough();
-
     const abort = () =>
       control.abort(new BadRequestException('La transferencia se interrumpió'));
-
     const idle = () =>
       control.abort(
         new RequestTimeoutException('La transferencia dejó de enviar datos'),
       );
-
     const idleTimer = setTimeout(idle, IDLE_TIMEOUT_MS);
     let renewal = Promise.resolve();
     let renewing = false;
 
-    // Actualiza el progreso y conserva la reserva durante transferencias largas.
     const heartbeat = setInterval(() => {
       if (renewing) return;
-
       renewing = true;
-
       renewal = this.uploadsRepository
         .createQueryBuilder()
         .update(Upload)
@@ -216,12 +201,10 @@ export class UploadContentService implements OnModuleInit {
         callback: TransformCallback,
       ) {
         idleTimer.refresh();
-
         if (chunk.length > upload.sizeBytes - progress.received) {
           callback(new BadRequestException('El contenido supera sizeBytes'));
           return;
         }
-
         progress.received += chunk.length;
         callback(null, chunk);
       },
@@ -229,7 +212,6 @@ export class UploadContentService implements OnModuleInit {
 
     request.once('aborted', abort);
     request.once('error', abort);
-
     if (request.aborted) abort();
 
     try {
@@ -239,10 +221,8 @@ export class UploadContentService implements OnModuleInit {
         createWriteStream(temporaryPath, { flags: 'wx', flush: true }),
         { signal: control.signal },
       );
-
       request.pipe(input);
       await writing;
-
       if (progress.received !== upload.sizeBytes) {
         throw new BadRequestException(
           'El contenido recibido no coincide con sizeBytes',
@@ -255,14 +235,11 @@ export class UploadContentService implements OnModuleInit {
       clearTimeout(idleTimer);
       clearInterval(heartbeat);
       await renewal;
-
       request.unpipe(input);
       request.off('aborted', abort);
       request.off('error', abort);
-
       if (!request.destroyed) request.resume();
     }
-
     control.signal.throwIfAborted();
   }
 
@@ -276,7 +253,6 @@ export class UploadContentService implements OnModuleInit {
   ): Promise<void> {
     await this.uploadsRepository.manager.transaction(async (manager) => {
       const uploads = manager.getRepository(Upload);
-
       const reserved = await uploads.findOne({
         where: {
           id: uploadId,
@@ -285,15 +261,12 @@ export class UploadContentService implements OnModuleInit {
         },
         lock: { mode: 'pessimistic_write' },
       });
-
-      if (!reserved) {
+      if (!reserved)
         throw new ConflictException(
           'La reserva de la carga ya no está disponible',
         );
-      }
 
       await rename(temporaryPath, finalPath);
-
       await uploads.update(uploadId, {
         status: UploadStatus.PENDING,
         receivedBytes,
@@ -309,7 +282,7 @@ export class UploadContentService implements OnModuleInit {
     token: string,
     receivedBytes: number,
   ): Promise<void> {
-    await this.uploadsRepository.update(
+    const result = await this.uploadsRepository.update(
       { id: uploadId, leaseToken: token, status: UploadStatus.RECEIVING },
       {
         status: UploadStatus.FAILED,
@@ -320,6 +293,13 @@ export class UploadContentService implements OnModuleInit {
         leaseExpiresAt: null,
       },
     );
+    if (result.affected !== 1) {
+      // La escritura ya terminó; libera una cancelación sin convertirla en fallo.
+      await this.uploadsRepository.update(
+        { id: uploadId, leaseToken: token, status: UploadStatus.CANCELLED },
+        { leaseToken: null, leaseExpiresAt: null },
+      );
+    }
   }
 
   /** Si SQS falla, el archivo y el trabajo pendiente permanecen guardados. */
@@ -329,7 +309,6 @@ export class UploadContentService implements OnModuleInit {
         uploadId,
         AbortSignal.timeout(5_000),
       );
-
       await this.uploadsRepository.update(
         { id: uploadId, status: UploadStatus.PENDING },
         { lastQueuedAt: new Date() },

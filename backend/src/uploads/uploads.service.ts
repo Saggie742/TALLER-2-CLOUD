@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, IsNull } from 'typeorm';
 import type { Repository } from 'typeorm';
 import { Resource, ResourceType } from '../resources/resource.entity';
 import { CreateUploadDto } from './dto/create-upload.dto';
@@ -33,13 +33,23 @@ export class UploadsService {
   /** Crea el recurso y su registro de carga dentro de la misma transacción. */
   createUpload(ownerId: string, dto: CreateUploadDto): Promise<UploadResponse> {
     return this.dataSource.transaction(async (manager) => {
+      // Usa la misma coordinación que la creación y el borrado de carpetas.
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [ownerId],
+      );
       const resources = manager.getRepository(Resource);
       const uploads = manager.getRepository(Upload);
       const parentId = dto.parentId ?? null;
 
       if (parentId !== null) {
         const parent = await resources.findOne({
-          where: { id: parentId, ownerId, type: ResourceType.FOLDER },
+          where: {
+            id: parentId,
+            ownerId,
+            type: ResourceType.FOLDER,
+            deletionRequestedAt: IsNull(),
+          },
           // Mantiene la carpeta disponible hasta terminar esta transacción.
           lock: { mode: 'pessimistic_read' },
         });
@@ -74,7 +84,10 @@ export class UploadsService {
   /** Consulta una carga únicamente cuando el recurso pertenece al solicitante. */
   async findOne(ownerId: string, uploadId: string): Promise<UploadResponse> {
     const upload = await this.uploadsRepository.findOne({
-      where: { id: uploadId, resource: { ownerId } },
+      where: {
+        id: uploadId,
+        resource: { ownerId, deletionRequestedAt: IsNull() },
+      },
       relations: { resource: true },
     });
 
