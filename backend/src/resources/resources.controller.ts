@@ -3,9 +3,13 @@ import {
   Controller,
   Get,
   Header,
+  Param,
+  ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Req,
+  StreamableFile,
   UnauthorizedException,
   UseGuards,
   UsePipes,
@@ -15,6 +19,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/jwt-auth.guard';
 import { CreateFolderDto } from './dto/create-folder.dto';
 import { ListResourcesDto } from './dto/list-resources.dto';
+import { RenameResourceDto } from './dto/rename-resource.dto';
 import { ResourcesService } from './resources.service';
 import type { ResourceResponse } from './resources.service';
 
@@ -56,5 +61,53 @@ export class ResourcesController {
     }
 
     return this.resourcesService.createFolder(request.user.id, dto);
+  }
+
+  /** PATCH /api/resources/:id: cambia únicamente el nombre de un recurso propio. */
+  @Patch(':id')
+  @Header('Cache-Control', 'no-store')
+  rename(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: RenameResourceDto,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<ResourceResponse> {
+    if (!request.user) {
+      throw new UnauthorizedException('Debes iniciar sesión');
+    }
+
+    return this.resourcesService.rename(request.user.id, id, dto);
+  }
+
+  /** GET /api/resources/:id/download: descarga un archivo con su nombre original. */
+  @Get(':id/download')
+  @Header('Cache-Control', 'no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async download(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<StreamableFile> {
+    if (!request.user) {
+      throw new UnauthorizedException('Debes iniciar sesión');
+    }
+
+    const file = await this.resourcesService.getDownload(
+      request.user.id,
+      id,
+    );
+
+    // Codifica el nombre para admitir Unicode sin introducir caracteres de cabecera.
+    const encodedName = encodeURIComponent(file.name).replace(
+      /['()*]/g,
+      (character) =>
+        `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+
+    return new StreamableFile(file.stream, {
+      type: file.contentType,
+      length: file.sizeBytes,
+      disposition:
+        `attachment; filename="${encodedName}"; ` +
+        `filename*=UTF-8''${encodedName}`,
+    });
   }
 }
