@@ -1,3 +1,33 @@
+# Configuración compartida por la API y el worker.
+x-backend-common: &backend-common
+  image: clondrive-backend:local
+
+  # La imagen se construye una vez mediante docker compose build api.
+  pull_policy: never
+
+  # Entrega las variables privadas al proceso, sin copiarlas a la imagen.
+  env_file:
+    - .env
+
+  # Direcciones y rutas utilizadas dentro de la red de Docker.
+  environment:
+    NODE_ENV: ${NODE_ENV:-development}
+    PORT: "3000"
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    AWS_ENDPOINT_URL: http://localstack:4566
+    STORAGE_DIRECTORY: /app/storage
+
+  # API y worker usan los mismos archivos que guardábamos desde Windows.
+  volumes:
+    - type: bind
+      source: ./storage
+      target: /app/storage
+
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 30s
+
 # Servicios que forman parte de la aplicación.
 services:
 
@@ -95,6 +125,57 @@ services:
       timeout: 10s
       retries: 12
       start_period: 20s
+
+  # API HTTP: autentica usuarios y administra los recursos.
+  api:
+    <<: *backend-common
+
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+
+    # Primero aplica las migraciones; después inicia el servidor HTTP.
+    command:
+      - sh
+      - -c
+      - >-
+        node node_modules/typeorm/cli.js migration:run
+        -d ./dist/database/data-source.js &&
+        exec node dist/main.js
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+    ports:
+      - "127.0.0.1:3000:3000"
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/')
+          .then(response => process.exit(response.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # Procesa SQS y completa la limpieza de recursos en segundo plano.
+  worker:
+    <<: *backend-common
+    command: ["node", "dist/worker.js"]
+
+    # Una API saludable confirma que las migraciones ya terminaron.
+    depends_on:
+      api:
+        condition: service_healthy
+
 # Declaración de los volúmenes administrados por Docker.
 volumes:
   postgres_data:
