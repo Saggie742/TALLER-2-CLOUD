@@ -245,6 +245,7 @@ export class ResourcesService {
         userId,
         resourceId,
         PermissionRole.EDIT,
+        manager,
       );
       await manager.query(
         `WITH RECURSIVE branch AS (

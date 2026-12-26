@@ -103,13 +103,16 @@ export class PermissionsService {
     userId: string,
     resourceId: string,
     required = PermissionRole.READ,
+    manager?: EntityManager,
   ): Promise<{ resource: Resource; access: ResourceAccess }> {
-    const resource = await this.resourcesRepository.findOneBy({
+    const resources =
+      manager?.getRepository(Resource) ?? this.resourcesRepository;
+    const resource = await resources.findOneBy({
       id: resourceId,
       deletionRequestedAt: IsNull(),
     });
     if (!resource) throw new NotFoundException('El recurso no existe');
-    const access = await this.resolveAccess(userId, resource);
+    const access = await this.resolveAccess(userId, resource, manager);
     if (!access) throw new NotFoundException('El recurso no existe');
     if (required === PermissionRole.EDIT && access === PermissionRole.READ) {
       throw new ForbiddenException('Se requiere permiso de edición');
@@ -151,10 +154,13 @@ export class PermissionsService {
   private async resolveAccess(
     userId: string,
     resource: Resource,
+    manager?: EntityManager,
   ): Promise<ResourceAccess | null> {
     if (resource.ownerId === userId) return 'owner';
 
-    const permissions = await this.permissionsRepository
+    const repository =
+      manager?.getRepository(Permission) ?? this.permissionsRepository;
+    const permissions = await repository
       .createQueryBuilder('permission')
       .where('permission.userId = :userId', { userId })
       .andWhere(
