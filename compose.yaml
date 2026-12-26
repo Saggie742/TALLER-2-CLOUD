@@ -61,16 +61,36 @@ services:
       # Adapta las URL de las colas al host que hace la petición.
       SQS_ENDPOINT_STRATEGY: dynamic
 
+      # Nombres de los recursos que prepara el script de inicialización.
+      # Compose informa el problema si alguna variable falta en el archivo .env.
+      S3_BUCKET: ${S3_BUCKET:?Falta S3_BUCKET en .env}
+      SQS_QUEUE_NAME: ${SQS_QUEUE_NAME:?Falta SQS_QUEUE_NAME en .env}
+
     # Windows accede por localhost:4567.
     # Dentro del contenedor, LocalStack escucha en 4566.
     ports:
       - "127.0.0.1:4567:4566"
 
+    # Monta el script en la etapa READY de LocalStack.
+    # Solo permite leerlo y exige que el archivo ya exista en el proyecto.
+    volumes:
+      - type: bind
+        source: ./infra/localstack/init-aws.py
+        target: /etc/localstack/init/ready.d/init-aws.py
+        read_only: true
+        bind:
+          create_host_path: false
+
     # Comprueba que ambos servicios responden.
+    # También comprueba que el bucket y la cola de la aplicación existan.
     healthcheck:
       test:
         - CMD-SHELL
-        - awslocal s3api list-buckets >/dev/null && awslocal sqs list-queues >/dev/null
+        - >-
+          awslocal s3api list-buckets >/dev/null &&
+          awslocal sqs list-queues >/dev/null &&
+          awslocal s3api head-bucket --bucket "$$S3_BUCKET" >/dev/null &&
+          awslocal sqs get-queue-url --queue-name "$$SQS_QUEUE_NAME" >/dev/null
       interval: 10s
       timeout: 10s
       retries: 12
