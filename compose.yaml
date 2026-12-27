@@ -176,6 +176,30 @@ services:
       api:
         condition: service_healthy
 
+  # Sirve la interfaz compilada y redirige /api hacia el backend.
+  frontend:
+    image: clondrive-frontend:local
+    pull_policy: never
+
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+
+    depends_on:
+      api:
+        condition: service_healthy
+
+    ports:
+      - "127.0.0.1:8080:80"
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+    restart: unless-stopped
 # Declaración de los volúmenes administrados por Docker.
 volumes:
   postgres_data:

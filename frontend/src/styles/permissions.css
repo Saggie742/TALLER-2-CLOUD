@@ -1,0 +1,20 @@
+.permission-form select {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e3;
+  border-radius: 9px;
+  background: white;
+  color: #17243b;
+  font: inherit;
+}
+.permission-form select:focus-visible { outline: 3px solid #88b5ff; outline-offset: 3px; }
+.permission-note { color: #56647b; font-size: 13px; line-height: 1.7; margin: 0; }
+.permissions-section { border-top: 1px solid #e2e8f1; padding-top: 22px; margin-top: 28px; }
+.permissions-section h3 { font-size: 16px; margin: 0 0 12px; }
+.permission-list { list-style: none; padding: 0; margin: 16px 0 0; }
+.permission-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-top: 1px solid #edf0f6; }
+.permission-person { display: grid; gap: 8px; min-width: 0; }
+.permission-person strong { font-size: 14px; overflow-wrap: anywhere; }
+.permission-person .access-label { justify-self: start; }
+.permission-list .secondary { min-height: 36px; padding: 8px 12px; font-size: 13px; }

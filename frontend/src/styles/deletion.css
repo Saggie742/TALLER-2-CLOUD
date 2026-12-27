@@ -1,0 +1,7 @@
+.deletion-description { margin: 20px 0; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.deletion-description p { margin: 0 0 14px; }
+.deletion-description p:last-child { margin-bottom: 0; }
+.deletion-warning { padding: 12px; border-radius: 8px; background: #fff0f2; color: #8d2431; font-weight: 650; }
+.deletion-actions { flex-wrap: wrap; }
+.modal-actions .delete-confirm { background: #b4233a; border-color: #b4233a; }
+.modal-actions .delete-confirm:hover:not(:disabled) { background: #941d30; border-color: #941d30; }
