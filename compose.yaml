@@ -1,6 +1,8 @@
 # Configuración compartida por la API y el worker.
 x-backend-common: &backend-common
   image: clondrive-backend:local
+    # Los lanzadores adaptan el usuario al almacenamiento del equipo anfitrión.
+  user: "${CLONDRIVE_UID:-1000}:${CLONDRIVE_GID:-1000}"
 
   # La imagen se construye una vez mediante docker compose build api.
   pull_policy: never
